@@ -6,22 +6,12 @@ import redes.p2p.model.ProtocolMessage;
 import redes.p2p.net.NodeListener;
 import redes.p2p.net.P2PNode;
 import redes.p2p.net.UdpDiscoveryService;
+import redes.p2p.web.WebFrontendServer;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-/**
- * Ponto de entrada principal da aplicação P2P (Servent).
- *
- * Exemplos de uso em 3 terminais distintos:
- *   Terminal 1: mvn exec:java -Dexec.args="Alice"
- *   Terminal 2: mvn exec:java -Dexec.args="Bob"
- *   Terminal 3: mvn exec:java -Dexec.args="Carlos"
- *
- * Ou para executar a simulação automatizada de validação dos 3 nós:
- *   mvn exec:java -Dexec.args="--demo"
- */
 public final class Main {
 
     public static void main(String[] args) throws Exception {
@@ -30,6 +20,8 @@ public final class Main {
         int udpPort = UdpDiscoveryService.DEFAULT_UDP_PORT;
         boolean trace = false;
         boolean runDemo = false;
+        boolean web = false;
+        int webPort = 8080;
 
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -42,6 +34,13 @@ public final class Main {
                 }
                 case "--udp-port", "-u" -> {
                     if (i + 1 < args.length) udpPort = Integer.parseInt(args[++i]);
+                }
+                case "--web", "-w" -> web = true;
+                case "--web-port" -> {
+                    if (i + 1 < args.length) {
+                        webPort = Integer.parseInt(args[++i]);
+                        web = true;
+                    }
                 }
                 case "--trace", "-t" -> trace = true;
                 case "--demo", "--self-test" -> runDemo = true;
@@ -59,26 +58,84 @@ public final class Main {
         }
 
         ConsoleUI ui = new ConsoleUI();
+        final WebFrontendServer[] webHolder = new WebFrontendServer[1];
+
+        NodeListener compositeListener = new NodeListener() {
+            @Override
+            public void onPeerDiscovered(PeerInfo peer) {
+                ui.onPeerDiscovered(peer);
+                if (webHolder[0] != null) webHolder[0].onPeerDiscovered(peer);
+            }
+
+            @Override
+            public void onPeerConnected(PeerInfo peer, boolean inbound) {
+                ui.onPeerConnected(peer, inbound);
+                if (webHolder[0] != null) webHolder[0].onPeerConnected(peer, inbound);
+            }
+
+            @Override
+            public void onPeerDisconnected(PeerInfo peer, String reason) {
+                ui.onPeerDisconnected(peer, reason);
+                if (webHolder[0] != null) webHolder[0].onPeerDisconnected(peer, reason);
+            }
+
+            @Override
+            public void onGroupMessage(ProtocolMessage message) {
+                ui.onGroupMessage(message);
+                if (webHolder[0] != null) webHolder[0].onGroupMessage(message);
+            }
+
+            @Override
+            public void onPrivateMessage(ProtocolMessage message) {
+                ui.onPrivateMessage(message);
+                if (webHolder[0] != null) webHolder[0].onPrivateMessage(message);
+            }
+
+            @Override
+            public void onFileReceived(ProtocolMessage message, String fileName, Path savedPath, int sizeBytes) {
+                ui.onFileReceived(message, fileName, savedPath, sizeBytes);
+                if (webHolder[0] != null) webHolder[0].onFileReceived(message, fileName, savedPath, sizeBytes);
+            }
+
+            @Override
+            public void onSystemLog(String category, String details) {
+                ui.onSystemLog(category, details);
+                if (webHolder[0] != null) webHolder[0].onSystemLog(category, details);
+            }
+
+            @Override
+            public void onProtocolFrameTrace(String direction, String transport, String remoteEndpoint, String rawFrame) {
+                ui.onProtocolFrameTrace(direction, transport, remoteEndpoint, rawFrame);
+                if (webHolder[0] != null) webHolder[0].onProtocolFrameTrace(direction, transport, remoteEndpoint, rawFrame);
+            }
+        };
+
         try (P2PNode node = new P2PNode(
                 nickname,
                 tcpPort,
                 udpPort,
                 UdpDiscoveryService.DEFAULT_BEACON_INTERVAL_MS,
-                ui
+                compositeListener
         )) {
             if (nickname == null || nickname.isBlank()) {
                 node.setNickname("No-" + node.getTcpPort());
             }
+            if (web) {
+                WebFrontendServer ws = new WebFrontendServer(node, webPort, trace);
+                webHolder[0] = ws;
+                ws.start();
+                System.out.println("Interface Web disponível em: http://127.0.0.1:" + ws.getWebPort());
+            }
             ui.attachNode(node, trace);
             node.start();
             ui.runInteractiveLoop();
+        } finally {
+            if (webHolder[0] != null) {
+                webHolder[0].close();
+            }
         }
     }
 
-    /**
-     * Executa uma demonstração/validação automatizada completa com 3 instâncias Servent
-     * reproduzindo todos os requisitos da Prévia (25/Nov) e da Apresentação Final (07/Dez).
-     */
     private static void runAutomatedThreeNodeDemo() throws Exception {
         System.out.println("================================================================================");
         System.out.println("  INICIANDO SIMULAÇÃO AUTOMATIZADA DE 3 NÓS P2P (Alice, Bob, Carlos) - JAVA 21  ");
@@ -97,7 +154,6 @@ public final class Main {
             bob.start();
             carlos.start();
 
-            // Aguarda descoberta UDP e estabelecimento da malha TCP full-duplex
             long deadline = System.currentTimeMillis() + 6000;
             while (System.currentTimeMillis() < deadline) {
                 if (alice.getActiveTcpConnectionCount() == 2
